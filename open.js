@@ -1,0 +1,20 @@
+// 公開版の入り口。リンクの # の後ろにある鍵で、暗号化した紙面を解いて開く。鍵はこのファイルにも、置き場所のどこにも書かれていない
+(async () => {
+  const gate = document.getElementById('gate'), KEEP = 'shinbun-key', enc = new TextEncoder(), dec = new TextDecoder(), hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const pick = (s) => (/#k=([0-9A-Za-z]{20,})/.exec(s) || [])[1]; let phrase = pick(location.hash);
+  try { phrase ? localStorage.setItem(KEEP, phrase) : phrase = localStorage.getItem(KEEP); } catch { /* 保存できない端末では、毎回リンクの鍵を使う */ }
+  const ask = (text) => { gate.innerHTML = '<p></p><input type="text" aria-label="リンク" autocapitalize="off" autocorrect="off"><button>開く</button>'; gate.firstChild.textContent = text; gate.querySelector('button').onclick = () => { const k = pick(gate.querySelector('input').value); if (k) { location.hash = 'k=' + k; location.reload(); } else gate.firstChild.textContent = '鍵の付いたリンクではないようです。もう一度、全部を貼ってください。'; }; };
+  if (!phrase) return ask('この新聞は、鍵の付いたリンクから開きます。送られてきたリンクを、下に貼ってください。');
+  const make = async (use) => crypto.subtle.digest('SHA-256', enc.encode(use + ':' + phrase)), aes = await crypto.subtle.importKey('raw', await make('aes'), 'AES-GCM', false, ['decrypt']), mac = await crypto.subtle.importKey('raw', await make('name'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const raw = async (path) => { const name = hex(await crypto.subtle.sign('HMAC', mac, enc.encode(path))).slice(0, 32), res = await fetch(`d/${name.slice(0, 2)}/${name}`); if (!res.ok) throw new Error(`読み込めません(${res.status})`); const b = await res.arrayBuffer(); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, aes, b.slice(12)); };
+  const TYPE = { m4a: 'audio/mp4', webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg', svg: 'image/svg+xml', js: 'text/javascript' }, blobs = new Map();
+  const blob = (path) => { if (!blobs.has(path)) { const j = raw(path).then((b) => URL.createObjectURL(new Blob([b], { type: TYPE[path.split('.').pop()] || '' }))); j.catch(() => blobs.delete(path)); blobs.set(path, j); } return blobs.get(path); };
+  window.__open = { json: async (path) => JSON.parse(dec.decode(await raw(path))), blob };
+  let css; try { css = dec.decode(await raw('app.css')); } catch (e) { if (e.name === 'OperationError' || /404/.test(e.message)) return ask('鍵が合いません。送られてきたリンクを、もう一度、全部貼ってください。'); gate.textContent = '読み込めませんでした。電波のよい場所で開き直してください。'; return; }
+  const st = document.createElement('style'); st.textContent = css; document.head.append(st);
+  // 書体：画面に出ている字に要る分だけ解いて足す
+  raw('fonts.json').then((b) => { const F = JSON.parse(dec.decode(b)), at = new Map(), asked = new Set(), seen = new Set(); F.forEach((f, i) => { for (const [a, z] of f.r) for (let c = a; c <= z; c++) { const k = f.f + c; at.has(k) ? at.get(k).push(i) : at.set(k, [i]); } }); const fams = new Set(F.map((f) => f.f));
+    const scan = () => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), P = new Map(); let n; while ((n = w.nextNode())) { const p = n.parentElement; if (!p || !n.data.trim()) continue; let fam = P.get(p); if (fam === undefined) { fam = getComputedStyle(p).fontFamily.split(',')[0].replace(/["']/g, '').trim(); if (!fams.has(fam)) fam = ''; P.set(p, fam); } if (fam) for (const ch of n.data) { const k = fam + ch.codePointAt(0); if (seen.has(k)) continue; seen.add(k); for (const i of at.get(k) || []) if (!asked.has(i)) { asked.add(i); raw('fonts/' + F[i].p).then((b) => { const face = new FontFace(F[i].f, b, { weight: F[i].w, unicodeRange: F[i].u }); document.fonts.add(face); return face.load(); }).catch(() => asked.delete(i)); } } } };
+    let t; const later = () => { clearTimeout(t); t = setTimeout(scan, 80); }; new MutationObserver(later).observe(document.body, { childList: true, subtree: true, characterData: true }); scan(); }).catch(() => {});
+  const s = document.createElement('script'); s.type = 'module'; s.src = await blob('app.js'); s.onload = () => { gate.remove(); document.getElementById('menu-button').hidden = false; }; document.body.append(s);
+})();
